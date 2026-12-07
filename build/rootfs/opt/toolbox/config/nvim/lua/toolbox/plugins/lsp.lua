@@ -29,7 +29,7 @@ return {
     build = ":MasonUpdate",
     opts = {
       registries = {
-        "github:mason-org/mason-registry@2026-11-30-one-dancer",
+        "github:mason-org/mason-registry@2026-12-07-real-elbow",
       },
     },
   },
