@@ -589,6 +589,106 @@ RUN \
     fi
 
 # -----------------------------------------------
+# Core: Bun
+
+ARG \
+    INSTALL_BUN="false" \
+    BUN_VERSION=
+
+RUN \
+    echo "**** Core: Install Bun | Version ${BUN_VERSION} ****" \
+    && \
+    if [ "${INSTALL_BUN}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+        && curl -fsSL https://bun.sh/install \
+            -o /tmp/install-bun.sh \
+        && BUN_INSTALL=/usr/local bash /tmp/install-bun.sh \
+            "bun-v${BUN_VERSION}" \
+        && test "$(bun --version)" = "${BUN_VERSION}" \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/install-bun.sh; \
+    fi
+
+# -----------------------------------------------
+# Core: Opencode (Build)
+
+ARG \
+    INSTALL_OPENCODE="false" \
+    OPENCODE_VERSION=
+
+COPY patches/opencode/ /tmp/patches/opencode/
+
+RUN \
+    echo "**** Core: Install Opencode | Version ${OPENCODE_VERSION} ****" \
+    && \
+    if [ "${INSTALL_OPENCODE}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && command -v bun \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            git \
+            build-essential \
+            python3 \
+    && \
+    echo "**** Fetching Release ****" \
+        && git clone \
+            --depth 1 \
+            --single-branch \
+            --branch "v${OPENCODE_VERSION}" \
+            https://github.com/anomalyco/opencode.git \
+            /tmp/opencode \
+        && cd /tmp/opencode \
+    && \
+    echo "**** Applying Patches ****" \
+        && for patch in /tmp/patches/opencode/*.patch; do \
+            git apply --check "${patch}" \
+            && git apply "${patch}" || exit 1; \
+        done \
+        && git diff --check \
+    && \
+    echo "**** Building Release ****" \
+        && bun install --frozen-lockfile \
+        && cd packages/cli \
+        && OPENCODE_VERSION="${OPENCODE_VERSION}" \
+            OPENCODE_CHANNEL=latest \
+            BUN_COMPILE_RELEASE="bun-v${BUN_VERSION}" \
+            bun run build --single \
+    && \
+    echo "**** Installing Release ****" \
+        && case "$(dpkg --print-architecture)" in \
+            amd64) OPENCODE_ARCH=x64 ;; \
+            arm64) OPENCODE_ARCH=arm64 ;; \
+            *) exit 1 ;; \
+        esac \
+        && install -m 0755 \
+            "dist/cli-linux-${OPENCODE_ARCH}/bin/opencode" \
+            /usr/bin/opencode \
+        && opencode --version \
+        && sha256sum /usr/bin/opencode \
+    && \
+    echo "**** Section cleanup ****" \
+        && cd / \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/opencode; \
+    fi \
+    && rm -rf /tmp/patches/opencode
+
+# -----------------------------------------------
 # Core: Miscellaneous (APT)
 
 RUN \
@@ -853,7 +953,6 @@ ARG \
     RUST_TOOLCHAIN="" \
     CARGO_TREE_SITTER_CLI="" \
     NPM_NEOVIM="" \
-    NPM_OPENCODE_CLI="" \
     NPM_CODEX="" \
     PIPX_UV=""
 
@@ -875,10 +974,8 @@ RUN \
              && : "${NPM_CODEX:?NPM_CODEX is required}" \
              && npm install \
                  --global \
-                 "@opencode/cli@${NPM_OPENCODE_CLI}" \
                  "neovim@${NPM_NEOVIM}" \
                  "@openai/codex@${NPM_CODEX}" \
-                 "mcp-searxng@${NPM_MCP_SEARXNG}" \
              && npm cache clean --force; \
            fi \
     && \
@@ -1042,26 +1139,6 @@ RUN \
         -xdev \
         -type f \
         -exec chmod g+x {} +
-
-# -----------------------------------------------
-# Postflight: Additional runtime groups
-# -----------------------------------------------
-
-ARG \
-    TOOLBOX_EXTRA_GROUPS=""
-
-ENV \
-    TOOLBOX_EXTRA_GROUPS="${TOOLBOX_EXTRA_GROUPS}"
-
-RUN \
-    echo "**** Postflight: Additional runtime groups ****" \
-    && \
-      set -eux; \
-      for gid in $(echo "${TOOLBOX_EXTRA_GROUPS}" | tr ',' ' '); do \
-          if ! getent group "${gid}" >/dev/null; then \
-              groupadd --gid "${gid}" "toolbox-extra-${gid}"; \
-          fi; \
-      done
 
 # =============================================================================
 # : Execute

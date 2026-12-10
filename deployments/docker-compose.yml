@@ -146,6 +146,14 @@ services:
         NPM_MCP_SEARXNG:        ${NPM_MCP_SEARXNG}
         PIPX_UV:                ${PIPX_UV}
 
+        # -- Bun
+        INSTALL_BUN:            ${INSTALL_BUN}
+        BUN_VERSION:            ${BUN_VERSION}
+
+        # -- Opencode 
+        INSTALL_OPENCODE:       ${INSTALL_OPENCODE}
+        OPENCODE_VERSION:       ${OPENCODE_VERSION}
+
         # -- Tmux (plugins)
         TPM_REF:                 ${TPM_REF}
 

@@ -1,0 +1,12 @@
+diff --git a/packages/cli/src/server-process.ts b/packages/cli/src/server-process.ts
+index 883a4d19..b8dcd1a0 100644
+--- a/packages/cli/src/server-process.ts
++++ b/packages/cli/src/server-process.ts
+@@ -114,6 +114,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
+           database: {
+             path: databasePath(global.data),
+           },
++          events: { persist: true },
+           models: {
+             url: process.env.OPENCODE_MODELS_URL,
+             file: process.env.OPENCODE_MODELS_PATH,
