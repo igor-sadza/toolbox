@@ -29,7 +29,7 @@ return {
     build = ":MasonUpdate",
     opts = {
       registries = {
-        "github:mason-org/mason-registry@2026-12-14-yearly-period",
+        "github:mason-org/mason-registry@2026-12-21-fresh-freon",
       },
     },
   },
