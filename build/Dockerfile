@@ -741,7 +741,7 @@ RUN \
     echo "**** Installing Release ****" \
         && : "${CROSSPLANE_VERSION:?CROSSPLANE_VERSION is required}" \
         && curl -fsSL \
-            "https://cli.crossplane.io/stable/v${CROSSPLANE_VERSION}/bin/linux_amd64/crossplane" \
+            "https://cli.crossplane.io/stable/v${CROSSPLANE_VERSIONCROSSPLANE_VERSION}/bin/linux_amd64/crossplane" \
             -o /tmp/crossplane \
         && install -m 0755 /tmp/crossplane /usr/local/bin/crossplane \
         && crossplane version --client \
@@ -1119,12 +1119,14 @@ RUN \
             "uv==${PIPX_UV}" \
         && python3 -m pip install \
             --break-system-packages \
+            --ignore-installed \
             --no-cache-dir \
             "python-openstackclient==${PIP_OPENSTACK}" \
             "openstacksdk==${PIP_OPENSTACKSDK}" \
             "otcextensions==${PIP_OTCEXTENSION}" \
             "PyYAML==${PIP_PYYAML}" \
             "requests==${PIP_REQUEST}" \
+        && python3 -m pip check \
         && openstack --version \
         && python3 -c "import openstack, otcextensions.sdk, yaml, requests" \
     && \
