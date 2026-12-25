@@ -685,6 +685,42 @@ RUN \
     fi
 
 # -----------------------------------------------
+# Core: AWS_CLI (bin)
+
+ARG \
+    INSTALL_AWS_CLI="false" \
+    AWS_CLI_VERSION=
+
+RUN \
+    echo "**** Core: Install AWS_CLI | Version ${AWS_CLI_VERSION} ****" \
+    && \
+    if [ "${INSTALL_AWS_CLI}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+       && : "${AWS_CLI_VERSION:?AWS_CLI_VERSION is required}" \
+       && curl -fsSL \
+            "https://awscli.amazonaws.com/awscli-exe-linux-amd64-${AWS_CLI_VERSION}.zip" \
+            -o /tmp/awscliv2.zip \
+        && unzip -q /tmp/awscliv2.zip -d /tmp \
+        && /tmp/aws/install \
+        && aws --version \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/aws \
+            /tmp/awscliv2.zip; \
+    fi
+
+# -----------------------------------------------
 # Core: Kustomize (bin)
 
 ARG \
