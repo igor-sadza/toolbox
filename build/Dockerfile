@@ -905,7 +905,6 @@ RUN \
             less \
             gh \
             rsync \
-            awscli \
             curl \
             openssl \
             jq \
