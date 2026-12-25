@@ -1,0 +1,483 @@
+diff --git a/packages/core/src/session/execution/subagent-report.ts b/packages/core/src/session/execution/subagent-report.ts
+index de1725a8..28931795 100644
+--- a/packages/core/src/session/execution/subagent-report.ts
++++ b/packages/core/src/session/execution/subagent-report.ts
+@@ -22,7 +22,7 @@ export type Period = {
+ }
+ 
+ export type Deps = {
+-  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "release">
++  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "release" | "listSuspended">
+   readonly jobs: Job.Interface
+   readonly inbox: Inbox
+   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+@@ -87,6 +87,13 @@ export const make = (deps: Deps) => {
+     return false
+   })
+ 
++  // True when the parent holds a durable execution claim that this server is not draining:
++  // its turn is in flight on another server sharing this database.
++  const parentTurnInFlightElsewhere = Effect.fnUntraced(function* (parentID: SessionSchema.ID) {
++    if ((yield* deps.draining).has(parentID)) return false
++    return (yield* deps.store.listSuspended()).includes(parentID)
++  })
++
+   const deliverReport = Effect.fnUntraced(function* (report: Job.SubagentOutboxReport) {
+     const parentID = report.recovery.parentSessionID
+     if (
+@@ -144,7 +151,20 @@ export const make = (deps: Deps) => {
+     )
+     if (!delivered) return
+     const parent = yield* deps.store.get(parentID)
+-    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.wake(parentID)
++    if (!parent || parent.revert || (yield* hasInactiveWorkerAncestor(parentID))) return
++    // A report is delivered into the parent's inbox (a durable, shared write) and then the
++    // parent is woken so it takes that steer at its next boundary. The wake is process-local:
++    // it only reaches an execution running in THIS server. When the parent's turn is in flight
++    // on ANOTHER server that shares this database, the durable execution claim is held there
++    // and no execution is draining here — waking it here would start a second drain of the
++    // parent Session on this server, whose `settleStaleToolCalls` settles the parent's genuinely
++    // in-flight tool call as stale (observed live: a Runner worker's report aborted the
++    // coordinator's in-flight `runner_execute` 45 ms later, FAILED_UNCERTAIN). The report is
++    // already durably in the inbox, so the server that owns the turn takes it at its own next
++    // boundary; the wake is skipped only in that cross-server case. A parent draining here keeps
++    // its coalesced doorbell, and a parent idle everywhere (no claim) still gets a fresh turn.
++    if (yield* parentTurnInFlightElsewhere(parentID)) return
++    yield* deps.wake(parentID)
+   })
+ 
+   const prepare = Effect.fnUntraced(function* (
+diff --git a/packages/core/test/subagent-report.test.ts b/packages/core/test/subagent-report.test.ts
+index 6e85b007..3a16ce57 100644
+--- a/packages/core/test/subagent-report.test.ts
++++ b/packages/core/test/subagent-report.test.ts
+@@ -78,6 +78,35 @@ describe("SubagentReport settlement", () => {
+     }),
+   )
+ 
++  it.effect("delivers the report but does not wake a parent whose turn is in flight on another server", () =>
++    Effect.gen(function* () {
++      const database = yield* Database.Service
++      const parent = sessionID("ses_xserver_parent")
++      const child = sessionID("ses_xserver_child")
++      // The parent's turn is in flight on another server sharing this database: the durable
++      // execution claim is held there while no execution drains in this process.
++      yield* seedSessions(database, [parent], { time_suspended: 1000 })
++      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Runner worker" })
++      yield* seedAssistant(database, child, 100, "Worker finished")
++
++      const scope = yield* Scope.make()
++      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
++      const context = yield* buildExecution(scope, () => Effect.void)
++      const execution = Context.get(context, SessionExecution.Service)
++
++      yield* execution.wake(child)
++      yield* execution.awaitIdle(child)
++
++      // The report is durably in the parent's inbox for the server that owns the turn to take
++      // at its next boundary...
++      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([{ type: "synthetic", delivery: "steer" }])
++      // ...and this server never starts a drain of the parent: a second drain would settle the
++      // parent's genuinely in-flight tool call as stale (the coordinator-interrupt defect).
++      expect(yield* execution.isActive(parent)).toBe(false)
++      expect((yield* claims(database))[parent]).toBe(true)
++    }),
++  )
++
+   it.effect("keeps an automation run's child quiet unless the parent followed up through a Job", () =>
+     Effect.gen(function* () {
+       const database = yield* Database.Service
+diff --git a/packages/tui/src/mini/stream-v2.subagent.ts b/packages/tui/src/mini/stream-v2.subagent.ts
+index 0f290f27..a75ea9c1 100644
+--- a/packages/tui/src/mini/stream-v2.subagent.ts
++++ b/packages/tui/src/mini/stream-v2.subagent.ts
+@@ -41,6 +41,10 @@ const CHILD_FRAME_LIMIT = 80
+ const CHILD_EVENT_BUFFER_LIMIT = 64
+ const FAMILY_LIST_LIMIT = 100
+ const FAMILY_DISCOVERY_CONCURRENCY = 8
++// How often the turn watch re-reads the family while the parent's turn is running.
++// Children executing on another server sharing this database emit no events this
++// server can see, so the durable session rows are polled at this cadence.
++const TURN_WATCH_INTERVAL_MS = 2000
+ const BLOCKER_RETRY_INITIAL_MS = 50
+ const BLOCKER_RETRY_MAX_MS = 2_000
+ const FALLBACK_LABEL = "Subagent"
+@@ -105,6 +109,17 @@ type ChildState = {
+   description: string
+   status: FooterSubagentTab["status"]
+   title?: string
++  // The child's durable execution outcome, read from its Session row. It is the
++  // cross-server truth for a child that finished on another server sharing this
++  // database: such a child is absent from THIS server's process-local active map,
++  // so the active map alone cannot tell "completed" from "still running elsewhere".
++  outcome?: "succeeded" | "failed" | "interrupted"
++  // The durable busy/idle stamps of the Session row. The projector stamps busy on
++  // every execution start and idle on every terminal (strictly after busy), so
++  // `idle >= busy` proves the session settled anywhere, and `busy > idle` proves a
++  // turn still in flight anywhere — including on another server.
++  busy?: number
++  idle?: number
+   lastUpdatedAt: number
+   frames: Frame[]
+   fragments: FragmentReconciler
+@@ -138,6 +153,15 @@ export type SubagentTracker = {
+     signal?: AbortSignal
+     reconnect?: boolean
+   }): Promise<void>
++  /**
++   * One cross-server family refresh: re-reads the session list and the active map
++   * from the server and adopts/revalidates children. Used by the turn watch to keep
++   * the indicator live for children executing on another server sharing this
++   * database, whose events never reach this server's event feed.
++   */
++  refresh(): Promise<void>
++  /** Start/stop the turn watch: a slow timer that calls `refresh()` while the parent's turn runs. */
++  watch(on: boolean): void
+   ready(): Promise<void>
+   select(sdk: OpenCodeClient, sessionID: string | undefined): void
+   snapshot(): FooterSubagentState
+@@ -196,6 +220,25 @@ function tab(child: ChildState): FooterSubagentTab {
+   }
+ }
+ 
++// The durable execution outcome mapped to a footer status. A child that finished on
++// another server sharing this database is absent from this server's active map, so
++// its Session row's outcome — not the active map — is what proves it settled.
++function outcomeStatus(outcome: "succeeded" | "failed" | "interrupted"): FooterSubagentTab["status"] {
++  return outcome === "succeeded" ? "completed" : outcome === "interrupted" ? "cancelled" : "error"
++}
++
++// The settled status derivable from the child's durable row, or undefined when the
++// row cannot prove a settle: the outcome field first, then the busy/idle stamps (a
++// session that reached any terminal has idle >= busy; one still executing anywhere
++// has busy newer than idle). A row with no signal at all — created but never run,
++// or killed by a shutdown interrupt before an outcome was stamped — proves nothing,
++// and guessing "completed" there is what falsely settled mission-server workers.
++function settledStatus(child: ChildState): FooterSubagentTab["status"] | undefined {
++  if (child.outcome) return outcomeStatus(child.outcome)
++  if (child.idle !== undefined && (child.busy === undefined || child.busy <= child.idle)) return "completed"
++  return undefined
++}
++
+ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTracker {
+   const children = new Map<string, ChildState>()
+   // Live subagent tool calls in the parent, so tool.success metadata
+@@ -220,6 +263,11 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+   let selected: string | undefined
+   let blockerEpoch = 0
+   let closed = false
++  // Turn watch state: the last client the tracker was driven with, the watch timer,
++  // and a guard so a slow refresh can never overlap itself.
++  let lastSdk: OpenCodeClient | undefined
++  let watchTimer: ReturnType<typeof setInterval> | undefined
++  let watchBusy = false
+   const active = (signal = input.signal) => !closed && !input.signal.aborted && !signal.aborted
+   const admitChild = (sessionID: string): ChildState | undefined => {
+     const existing = children.get(sessionID)
+@@ -441,6 +489,92 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+     return task
+   }
+ 
++  // Family index: adopt children directly from the current session list so
++  // historical subagents beyond the projected message window still get tabs, and
++  // revalidate the ones already adopted. The Session row is the cross-server truth:
++  // a child that settled on another server sharing this database carries its
++  // outcome here even though it never appears in this server's active map, and a
++  // child still running on another server carries none. Returns whether anything
++  // was adopted or changed, so callers can decide whether a repaint is due.
++  const refreshFamily = async (sdk: OpenCodeClient, signal: AbortSignal): Promise<boolean> => {
++    let changed = false
++    const queue = [input.sessionID]
++    const visited = new Set(queue)
++    while (queue.length > 0 && children.size < FAMILY_LIST_LIMIT) {
++      const owner = queue.shift()
++      if (!owner) continue
++      const family = await sdk.session
++        .list({ parentID: owner, limit: FAMILY_LIST_LIMIT - children.size, order: "desc" }, { signal })
++        .then((response) => response.data)
++        .catch(() => [])
++      if (!active(signal)) return changed
++      for (const session of family) {
++        if (visited.has(session.id) || children.size >= FAMILY_LIST_LIMIT) continue
++        visited.add(session.id)
++        if (!children.has(session.id)) changed = true
++        const child = admitChild(session.id)
++        if (!child) break
++        if (session.agent && child.label === FALLBACK_LABEL) child.label = Locale.titlecase(session.agent)
++        if (!child.title) child.title = session.title
++        if (session.outcome && child.outcome !== session.outcome) {
++          child.outcome = session.outcome
++          changed = true
++        }
++        child.busy = session.time.busy
++        child.idle = session.time.idle
++        touch(child, session.time.updated)
++        queue.push(session.id)
++      }
++    }
++    return changed
++  }
++
++  // One turn-watch tick: re-read the active map and the family from the server,
++  // adopt new children, and derive every child's status from the two durable
++  // signals. The active map is the live signal for a child running in THIS server;
++  // a child running on another server sharing this database is absent from it, so
++  // its durable Session outcome decides once it settles, and a child with neither
++  // signal is still running there — never falsely settled here (the mission-server
++  // worker case, which emits no events this server can see).
++  const refreshWatch = async () => {
++    const sdk = lastSdk
++    if (!sdk || watchBusy || !active()) return
++    watchBusy = true
++    try {
++      const signal = input.signal
++      const activeMap = await sdk.session
++        .active({ signal })
++        .then((response) => response as unknown as Record<string, unknown>)
++        .catch(() => ({}) as Record<string, unknown>)
++      if (!active(signal)) return
++      const changed = await refreshFamily(sdk, signal)
++      if (!active(signal)) return
++      let statusChanged = false
++      for (const child of children.values()) {
++        if (child.sessionID in activeMap) child.status = "running"
++        else {
++          const settled = settledStatus(child)
++          if (settled && child.status !== settled) {
++            child.status = settled
++            statusChanged = true
++          }
++        }
++      }
++      // Keep the selected child's transcript fresh while it runs: a child executing
++      // on another server streams no events here, so its detail is re-read from the
++      // shared store. hydrateChild is single-flight per session and rebuilds from
++      // the server page, so re-running it is safe.
++      const current = selected ? children.get(selected) : undefined
++      if (current && current.status === "running") {
++        current.detailStale = true
++        void hydrateChild(sdk, current, signal)
++      }
++      if (changed || statusChanged) input.emit()
++    } finally {
++      watchBusy = false
++    }
++  }
++
+   const blockerCurrent = (child: ChildState, epoch: number, signal = input.signal) =>
+     active(signal) && epoch === blockerEpoch && children.get(child.sessionID) === child
+ 
+@@ -592,6 +726,9 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+             if (!child) break
+             if (item.agent) child.label = Locale.titlecase(item.agent)
+             child.title = item.title
++            if (item.outcome) child.outcome = item.outcome
++            child.busy = item.time.busy
++            child.idle = item.time.idle
+             touch(child, item.time.updated)
+           }
+           const child = children.get(job.sessionID)
+@@ -1015,6 +1152,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+     async hydrate(next) {
+       const signal = next.signal ?? input.signal
+       if (!active(signal)) return
++      lastSdk = next.sdk
+       const blockerHydrationEpoch = resetBlockerHydration()
+       await settleHydrations()
+       if (!active(signal)) return
+@@ -1032,27 +1170,8 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+       }
+       // Family index: adopt children directly from the current session list so
+       // historical subagents beyond the projected message window still get tabs.
+-      const queue = [input.sessionID]
+-      const visited = new Set(queue)
+-      while (queue.length > 0 && children.size < FAMILY_LIST_LIMIT) {
+-        const owner = queue.shift()
+-        if (!owner) continue
+-        const family = await next.sdk.session
+-          .list({ parentID: owner, limit: FAMILY_LIST_LIMIT - children.size, order: "desc" }, { signal })
+-          .then((response) => response.data)
+-          .catch(() => [])
+-        if (!active(signal)) return
+-        for (const session of family) {
+-          if (visited.has(session.id) || children.size >= FAMILY_LIST_LIMIT) continue
+-          visited.add(session.id)
+-          const child = admitChild(session.id)
+-          if (!child) break
+-          if (session.agent && child.label === FALLBACK_LABEL) child.label = Locale.titlecase(session.agent)
+-          if (!child.title) child.title = session.title
+-          touch(child, session.time.updated)
+-          queue.push(session.id)
+-        }
+-      }
++      await refreshFamily(next.sdk, signal)
++      if (!active(signal)) return
+       const activeSessions = Object.keys(next.active)
+       for (
+         let offset = 0;
+@@ -1066,9 +1185,15 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+         )
+       if (!active(signal)) return
+       for (const child of children.values()) {
+-        // Reconnect can miss a child's settled event; the active map is the
+-        // authoritative live signal for still-running children.
+-        if (child.status === "running" && !(child.sessionID in next.active)) child.status = "completed"
++        // Reconnect can miss a child's settled event. The active map is the live signal
++        // for a child running in THIS server; a child running on another server sharing
++        // this database is absent from it, so only its durable row decides — and a row
++        // that proves no settle leaves the child running, never falsely settled here
++        // (the mission-server worker case).
++        if (child.status === "running" && !(child.sessionID in next.active)) {
++          const settled = settledStatus(child)
++          if (settled) child.status = settled
++        }
+         child.blockersHydrated = false
+       }
+       const descendants = [...children.values()]
+@@ -1084,9 +1209,20 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+       if (!active(signal)) return
+       if (children.size > 0) input.emit()
+     },
++    refresh: refreshWatch,
++    watch(on) {
++      if (on) {
++        if (watchTimer || closed) return
++        watchTimer = setInterval(() => void refreshWatch(), TURN_WATCH_INTERVAL_MS)
++        return
++      }
++      if (watchTimer) clearInterval(watchTimer)
++      watchTimer = undefined
++    },
+     ready: settleHydrations,
+     select(sdk, sessionID) {
+       selected = sessionID
++      lastSdk = sdk
+       const child = sessionID ? children.get(sessionID) : undefined
+       if (child && !child.hydrated) void hydrateChild(sdk, child)
+       input.emit()
+@@ -1117,6 +1253,8 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
+     },
+     close() {
+       closed = true
++      if (watchTimer) clearInterval(watchTimer)
++      watchTimer = undefined
+       resetBlockerHydration()
+       for (const job of discoveryQueue.splice(0)) {
+         if (discoveryJobs.get(job.sessionID) === job) discoveryJobs.delete(job.sessionID)
+diff --git a/packages/tui/src/mini/stream-v2.transport.ts b/packages/tui/src/mini/stream-v2.transport.ts
+index 75169fa7..28853674 100644
+--- a/packages/tui/src/mini/stream-v2.transport.ts
++++ b/packages/tui/src/mini/stream-v2.transport.ts
+@@ -560,6 +560,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
+   // interrupt ack so the flag and the paint cannot drift apart.
+   const paintIdle = (status: string) => {
+     state.rootActive = false
++    subagents.watch(false)
+     write([], { phase: "idle", status })
+   }
+ 
+@@ -1018,6 +1019,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
+       ? globals.data.filter((form) => form.sessionID === "global").map((form) => globalForm(form, globals.location))
+       : []
+     state.rootActive = input.sessionID in active
++    // Attaching to (or reconnecting onto) a session whose turn is already running
++    // must start the watch too, not only a locally-submitted turn.
++    subagents.watch(state.rootActive)
+     syncBlockers()
+     await subagents.hydrate({
+       sdk: client,
+@@ -1432,6 +1436,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
+     if (event.type === "session.execution.started") {
+       state.executionEpoch++
+       state.rootActive = true
++      // The turn watch: while the parent's turn runs, keep the subagent indicator
++      // live for children executing on another server sharing this database, whose
++      // events never reach this server's event feed.
++      subagents.watch(true)
+       write([], { phase: "running" })
+       return
+     }
+diff --git a/packages/tui/test/mini/stream-v2.transport.test.ts b/packages/tui/test/mini/stream-v2.transport.test.ts
+index caed3683..60c21834 100644
+--- a/packages/tui/test/mini/stream-v2.transport.test.ts
++++ b/packages/tui/test/mini/stream-v2.transport.test.ts
+@@ -147,7 +147,14 @@ function sdk(input: {
+   streams: ReturnType<typeof feed>[]
+   active?: () => Record<string, { type: "running" }>
+   messages?: Record<string, SessionMessages>
+-  sessions?: Array<{ id: string; parentID?: string; title?: string; agent?: string; time: { updated: number } }>
++  sessions?: Array<{
++    id: string
++    parentID?: string
++    title?: string
++    agent?: string
++    outcome?: "succeeded" | "failed" | "interrupted"
++    time: { updated: number; busy?: number; idle?: number }
++  }>
+   forms?: Record<string, FormInfo[]>
+   globals?: FormInfo[]
+   globalLocation?: { directory: string; workspaceID?: string }
+@@ -4625,7 +4632,14 @@ describe("V2 mini transport", () => {
+     const client = sdk({
+       streams: [events],
+       sessions: [
+-        { id: "ses_child_old", parentID: "ses_1", title: "Earlier subagent", agent: "explore", time: { updated: 9 } },
++        {
++          id: "ses_child_old",
++          parentID: "ses_1",
++          title: "Earlier subagent",
++          agent: "explore",
++          outcome: "succeeded",
++          time: { updated: 9, busy: 8, idle: 9 },
++        },
+         { id: "ses_unrelated", title: "Different session", time: { updated: 5 } },
+         { id: "ses_sibling", parentID: "ses_2", title: "Someone else's child", time: { updated: 4 } },
+       ],
+@@ -4653,6 +4667,47 @@ describe("V2 mini transport", () => {
+     await transport.close()
+   })
+ 
++  test("derives cross-server child status from the durable row, not the local active map", async () => {
++    const events = feed()
++    events.push(connected())
++    const client = sdk({
++      streams: [events],
++      // Neither child is in this server's active map. The first is executing on
++      // another server sharing this database (busy newer than idle, no outcome);
++      // the second settled there without an outcome row (idle not older than busy).
++      sessions: [
++        {
++          id: "ses_worker_running",
++          parentID: "ses_1",
++          title: "Runner worker",
++          agent: "build",
++          time: { updated: 12, busy: 12, idle: 5 },
++        },
++        {
++          id: "ses_worker_legacy",
++          parentID: "ses_1",
++          title: "Older worker",
++          time: { updated: 9, busy: 4, idle: 9 },
++        },
++      ],
++    })
++    const ui = footer()
++    const transport = await createSessionTransport({
++      sdk: client,
++      sessionID: "ses_1",
++      thinking: false,
++      footer: ui.api,
++    })
++    const states = ui.events.flatMap((event) => (event.type === "stream.subagent" ? [event.state] : []))
++    // The running worker keeps its running tab (never falsely settled); the
++    // settled worker is completed from its durable stamps alone.
++    expect(states.at(-1)?.tabs).toMatchObject([
++      { sessionID: "ses_worker_running", status: "running" },
++      { sessionID: "ses_worker_legacy", status: "completed" },
++    ])
++    await transport.close()
++  })
++
+   test("hydrates completed subagent children from projected tool output", async () => {
+     const events = feed()
+     events.push(connected())
