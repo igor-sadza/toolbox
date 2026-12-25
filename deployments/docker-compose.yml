@@ -129,6 +129,10 @@ services:
         INSTALL_GOMPLATE:       ${INSTALL_GOMPLATE}
         GOMPLATE_VERSION:       ${GOMPLATE_VERSION}
 
+        # -- AWS CLI
+        INSTALL_AWS_CLI:        ${INSTALL_AWS_CLI}
+        AWS_CLI_VERSION:        ${AWS_CLI_VERSION}
+
         # -- ACT
         INSTALL_ACT:            ${INSTALL_ACT}
         ACT_VERSION:            ${ACT_VERSION}
