@@ -706,7 +706,7 @@ RUN \
     echo "**** Installing Release ****" \
        && : "${AWS_CLI_VERSION:?AWS_CLI_VERSION is required}" \
        && curl -fsSL \
-            "https://awscli.amazonaws.com/awscli-exe-linux-amd64-${AWS_CLI_VERSION}.zip" \
+            "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip" \
             -o /tmp/awscliv2.zip \
         && unzip -q /tmp/awscliv2.zip -d /tmp \
         && /tmp/aws/install \
