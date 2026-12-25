@@ -622,6 +622,138 @@ RUN \
     fi
 
 # -----------------------------------------------
+# Core: Argocd (bin)
+
+ARG \
+    INSTALL_ARGOCD="false" \
+    ARGOCD_VERSION=
+
+RUN \
+    echo "**** Core: Install ARGOCD | Version ${ARGOCD_VERSION} ****" \
+    && \
+    if [ "${INSTALL_ARGOCD}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/install-bun.sh; \
+    fi
+
+# -----------------------------------------------
+# Core: Crossplane (bin)
+
+ARG \
+    INSTALL_KUBESEAL="false" \
+    KUBESEAL_VERSION=
+
+RUN \
+    echo "**** Core: Install Kubeseal | Version ${KUBESEAL_VERSION} ****" \
+    && \
+    if [ "${INSTALL_KUBESEAL}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+        && : "${KUBESEAL_VERSION:?KUBESEAL_VERSION is required}" \
+        && curl -fsSL \
+            "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-amd64.tar.gz" \
+            -o /tmp/kubeseal.tar.gz \
+        && tar -xzf /tmp/kubeseal.tar.gz -C /tmp kubeseal \
+        && install -m 0755 /tmp/kubeseal /usr/local/bin/kubeseal \
+        && kubeseal --version \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/install-bun.sh; \
+    fi
+
+# -----------------------------------------------
+# Core: Kustomize (bin)
+
+ARG \
+    INSTALL_KUSTOMIZE=false \
+    KUSTOMIZE_VERSION=
+
+RUN \
+    echo "**** Core: Install Kustomize | Version ${KUSTOMIZE_VERSION} ****" \
+    && \
+    if [ "${INSTALL_KUSTOMIZE}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+        && : "${KUSTOMIZE_VERSION:?KUSTOMIZE_VERSION is required}" \
+        && curl -fsSL \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
+            -o /tmp/kustomize.tar.gz \
+        && tar -xzf /tmp/kustomize.tar.gz -C /tmp kustomize \
+        && install -m 0755 /tmp/kustomize /usr/local/bin/kustomize \
+        && kustomize version \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/install-bun.sh; \
+    fi
+
+# -----------------------------------------------
+# Core: Crossplane (bin)
+
+ARG \
+    INSTALL_CROSSPLANE="false" \
+    CROSSPLANE_VERSION=
+
+RUN \
+    echo "**** Core: Install Crossplane | Version ${CROSSPLANE_VERSION} ****" \
+    && \
+    if [ "${INSTALL_CROSSPLANE}" = "true" ]; \
+    then \
+    echo "**** Prepare ****" \
+        && apt-get update \
+        && apt-get install --no-install-recommends -y \
+            curl \
+            unzip \
+            ca-certificates \
+    && \
+    echo "**** Installing Release ****" \
+        && : "${CROSSPLANE_VERSION:?CROSSPLANE_VERSION is required}" \
+        && curl -fsSL \
+            "https://releases.crossplane.io/stable/v${CROSSPLANE_VERSION}/bin/linux_amd64/crank" \
+            -o /tmp/crossplane \
+        && install -m 0755 /tmp/crossplane /usr/local/bin/crossplane \
+        && crossplane version --client \
+    && \
+    echo "**** Section cleanup ****" \
+        && apt-get clean autoclean -y \
+        && rm -rf \
+            /var/lib/apt/lists/* \
+            /tmp/install-bun.sh; \
+    fi
+
+# -----------------------------------------------
 # Core: Opencode (Build)
 
 ARG \
@@ -711,7 +843,6 @@ RUN \
             pipx \
             python3 \
             python3-dev \
-            python3-openstackclient \
             build-essential \
             file \
             sqlite3 \
@@ -760,6 +891,22 @@ RUN \
             nmap \
             iputils-tracepath \
             whois \
+            python3-venv \
+            python3-yaml \
+            postgresql-client \
+            ca-certificates \
+            postgresql-client \
+            shellcheck \
+            graphviz \
+            skopeo \
+            ca-certificates \
+            gettext-base \
+            yamllint \
+            gettext-base \
+            yamllint \
+    && \
+    echo "**** Extras ****" \
+        && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && \
     echo "**** Section cleanup ****" \
         && apt-get clean autoclean -y \
@@ -954,7 +1101,12 @@ ARG \
     CARGO_TREE_SITTER_CLI="" \
     NPM_NEOVIM="" \
     NPM_CODEX="" \
-    PIPX_UV=""
+    PIPX_UV="" \
+    PIP_OPENSTACK="" \
+    PIP_OPENSTACKSDK="" \
+    PIP_OTCEXTENSION="" \
+    PIP_PYYAML="" \
+    PIP_REQUEST=""
 
 RUN \
     echo "**** Postflight: Install extra packages (pipx / npm / cargo) ****" \
@@ -965,6 +1117,16 @@ RUN \
         && pipx install \
             --global \
             "uv==${PIPX_UV}" \
+        && python3 -m pip install \
+            --break-system-packages \
+            --no-cache-dir \
+            "python-openstackclient==${PIP_OPENSTACK}" \
+            "openstacksdk==${PIP_OPENSTACKSDK}" \
+            "otcextensions==${PIP_OTCEXTENSION}" \
+            "PyYAML==${PIP_PYYAML}" \
+            "requests==${PIP_REQUEST}" \
+        && openstack --version \
+        && python3 -c "import openstack, otcextensions.sdk, yaml, requests" \
     && \
     echo "**** Install extra Node packages ****" \
         && if [ "${INSTALL_NODE_JS}" = "true" ]; \

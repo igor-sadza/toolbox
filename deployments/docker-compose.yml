@@ -11,7 +11,7 @@
 services:
 
   # ==================================================
-  # toolbox 
+  # toolbox
   # ==================================================
 
   toolbox:
@@ -43,16 +43,12 @@ services:
       # OpenCode
       - ../../opencode:/opt/toolbox/config/opencode
 
-      # OpenCode Ledger
-      - /var/lib/stackworks/opencode/ipc:/run/opencode-ledger:ro
-      - /var/lib/stackworks/opencode/capabilities:/etc/opencode-capabilities:ro
-
     # =============================================================================
-    # : Network 
+    # : Network
     # =============================================================================
     network_mode: host
 
-    # Extra Hosts 
+    # Extra Hosts
     extra_hosts:
       - "toolbox:127.0.1.1"
 
@@ -62,7 +58,7 @@ services:
       - "21004"
 
     # =============================================================================
-    # : Extra Settings 
+    # : Extra Settings
     # =============================================================================
     # SYS_ADMIN + apparmor:unconfined -> ad-hoc 'sudo mount -t nfs ...'
     # and FUSE (sshfs / rclone mount) inside the container.
@@ -76,7 +72,7 @@ services:
       - /dev/fuse:/dev/fuse
 
     # =============================================================================
-    # : Build 
+    # : Build
     # =============================================================================
     # Local build only (make build / make start-local);
     # the default path is pulling the GHCR image (make start).
@@ -85,17 +81,17 @@ services:
       context:    "../build/"
 
       args:
-        # -- Base
+        # -- BASE
         DISTRIBUTION:           ${DISTRIBUTION}
         SUITE:                  ${SUITE}
         DIGEST:                 ${DIGEST}
-        EXTRA_GROUPS:           ${EXTRA_GROUPS} 
+        EXTRA_GROUPS:           ${EXTRA_GROUPS}
 
-        # -- Neovim
+        # -- NEOVIM
         INSTALL_NEOVIM:         ${INSTALL_NEOVIM}
         NEOVIM_VERSION:         ${NEOVIM_VERSION}
 
-        # -- Docker
+        # -- DOCKER
         INSTALL_DOCKER:         ${INSTALL_DOCKER}
         DOCKER_CE_VERSION:      ${DOCKER_CE_VERSION}
         DOCKER_CE_CLI_VERSION:  ${DOCKER_CE_CLI_VERSION}
@@ -107,29 +103,29 @@ services:
         INSTALL_K9S:            ${INSTALL_K9S}
         K9S_VERSION:            ${K9S_VERSION}
 
-        # -- Helm
+        # -- HELM
         INSTALL_HELM:           ${INSTALL_HELM}
         HELM_VERSION:           ${HELM_VERSION}
 
-        # -- Kubectl
+        # -- KUBECTL
         INSTALL_KUBECTL:        ${INSTALL_KUBECTL}
         KUBECTL_VERSION:        ${KUBECTL_VERSION}
 
-        # -- Terraform
+        # -- TERRAFORM
         INSTALL_TERRAFORM:      ${INSTALL_TERRAFORM}
         TERRAFORM_VERSION:      ${TERRAFORM_VERSION}
 
-        # -- AzureCLI
+        # -- AZURE-CLI
         INSTALL_AZURE_CLI:      ${INSTALL_AZURE_CLI}
         AZURE_CLI_SUITE:        ${AZURE_CLI_SUITE}
         AZURE_CLI_VERSION:      ${AZURE_CLI_VERSION}
 
-        # -- Node.js
+        # -- NODE.JS
         INSTALL_NODE_JS:        ${INSTALL_NODE_JS}
         NODE_JS_VERSION:        ${NODE_JS_VERSION}
         NODE_JS_MAJOR:          ${NODE_JS_MAJOR}
 
-        # -- Gomplate
+        # -- GOMPLATE
         INSTALL_GOMPLATE:       ${INSTALL_GOMPLATE}
         GOMPLATE_VERSION:       ${GOMPLATE_VERSION}
 
@@ -137,32 +133,51 @@ services:
         INSTALL_ACT:            ${INSTALL_ACT}
         ACT_VERSION:            ${ACT_VERSION}
 
-        # -- Extra packages (python; node; cargo)
+        # -- EXTRAS (python; node; cargo)
         RUST_TOOLCHAIN:         ${RUST_TOOLCHAIN}
         CARGO_TREE_SITTER_CLI:  ${CARGO_TREE_SITTER_CLI}
         NPM_NEOVIM:             ${NPM_NEOVIM}
-        NPM_OPENCODE_CLI:       ${NPM_OPENCODE_CLI}
         NPM_CODEX:              ${NPM_CODEX}
-        NPM_MCP_SEARXNG:        ${NPM_MCP_SEARXNG}
         PIPX_UV:                ${PIPX_UV}
+        PIP_OPENSTACK:          ${PIP_OPENSTACK}
+        PIP_OPENSTACKSDK:       ${PIP_OPENSTACKSDK}
+        PIP_OTCEXTENSION:       ${PIP_OTCEXTENSION}
+        PIP_PYYAML:             ${PIP_PYYAML}
+        PIP_REQUEST:            ${PIP_REQUEST}
 
-        # -- Bun
+        # -- BUN
         INSTALL_BUN:            ${INSTALL_BUN}
         BUN_VERSION:            ${BUN_VERSION}
 
-        # -- Opencode 
+        # -- ARGOCD
+        INSTALL_ARGOCD:         ${INSTALL_ARGOCD}
+        ARGOCD_VERSION:         ${ARGOCD_VERSION}
+
+        # -- CROSSPLANE
+        INSTALL_CROSSPLANE:     ${INSTALL_CROSSPLANE}
+        CROSSPLANE_VERSION:     ${CROSSPLANE_VERSION}
+
+        # -- KUBESEAL
+        INSTALL_KUBESEAL:       ${INSTALL_KUBESEAL}
+        KUBESEAL_VERSION:       ${KUBESEAL_VERSION}
+
+        # -- KUSTOMIZE
+        INSTALL_KUSTOMIZE:      ${INSTALL_KUSTOMIZE}
+        KUSTOMIZE_VERSION:      ${KUSTOMIZE_VERSION}
+
+        # -- OPENCODE
         INSTALL_OPENCODE:       ${INSTALL_OPENCODE}
         OPENCODE_VERSION:       ${OPENCODE_VERSION}
 
-        # -- Tmux (plugins)
+        # -- TMUX (plugins)
         TPM_REF:                 ${TPM_REF}
 
     # =============================================================================
-    # : Environments 
+    # : Environments
     # =============================================================================
     environment:
         # -- Base
-        EXTRA_GROUPS:           ${EXTRA_GROUPS} 
+        EXTRA_GROUPS:           ${EXTRA_GROUPS}
 
         # -- Liquidprompt
         LIQUIDPROMPT_THEME:     ${LIQUIDPROMPT_THEME}
